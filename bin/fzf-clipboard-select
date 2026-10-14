@@ -45,7 +45,8 @@ selected=$(
   done |
 fzf --with-nth=2.. --delimiter=$'\t' \
     --preview="awk 'NR=={1}' '$CACHE_FILE' | sed 's/^[0-9]*://' | base64 -d" \
-    --preview-window=wrap:60 --reverse
+    --preview-window=wrap:50% --reverse \
+    --border=none --color=border:0
 )
 
 [[ -z "$selected" ]] && exit 0
