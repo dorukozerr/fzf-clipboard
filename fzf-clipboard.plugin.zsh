@@ -97,7 +97,12 @@ _fzf_cb_launchd_enable() {
     mkdir -p "${_fzf_cb_launchd_plist:h}"
     launchctl bootout "gui/$UID/$_fzf_cb_launchd_label" &>/dev/null
     print -r -- "$plist" > "$_fzf_cb_launchd_plist"
-    launchctl bootstrap "gui/$UID" "$_fzf_cb_launchd_plist" &>/dev/null
+    # bootout is asynchronous; retry until launchd has finished tearing down the old job.
+    local i
+    for i in {1..10}; do
+      launchctl bootstrap "gui/$UID" "$_fzf_cb_launchd_plist" &>/dev/null && break
+      sleep 0.5
+    done
   fi
 }
 
