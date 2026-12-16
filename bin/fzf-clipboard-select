@@ -39,12 +39,12 @@ selected=$(
       encoded="$line"
       pretty_age="new"
     fi
-    decoded=$(echo "$encoded" | base64 -d 2>/dev/null || echo "[decode error]")
+    decoded=$(echo "$encoded" | base64 --decode 2>/dev/null || echo "[decode error]")
     preview=$(echo -n "$decoded" | tr '\n' '␤' | head -c 200)
     printf "%s\t%s\n" "$num" "$pretty_age $preview"
   done |
 fzf --with-nth=2.. --delimiter=$'\t' \
-    --preview="awk 'NR=={1}' '$CACHE_FILE' | sed 's/^[0-9]*://' | base64 -d" \
+    --preview="awk 'NR=={1}' '$CACHE_FILE' | sed 's/^[0-9]*://' | base64 --decode" \
     --preview-window=wrap:50% --reverse \
     --border=none --color=border:0
 )
@@ -52,4 +52,14 @@ fzf --with-nth=2.. --delimiter=$'\t' \
 [[ -z "$selected" ]] && exit 0
 
 line_num=$(echo "$selected" | cut -f1)
-sed -n "${line_num}p" "$CACHE_FILE" | cut -d: -f2- | base64 -d | pbcopy
+clip_write() {
+  if [[ "$OSTYPE" == darwin* ]]; then
+    pbcopy
+  elif [[ -n "${DISPLAY:-}" ]] && command -v xclip >/dev/null; then
+    xclip -selection clipboard -i >/dev/null 2>&1
+  elif [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wl-copy >/dev/null; then
+    wl-copy >/dev/null 2>&1
+  fi
+}
+
+sed -n "${line_num}p" "$CACHE_FILE" | cut -d: -f2- | base64 --decode | clip_write

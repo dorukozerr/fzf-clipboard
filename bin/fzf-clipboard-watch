@@ -2,35 +2,72 @@
 
 set -eu
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
 FZF_CB_HISTORY_DIR="${FZF_CB_HISTORY_DIR:-$HOME/.local/share/fzf-clipboard}"
 CACHE_FILE="$FZF_CB_HISTORY_DIR/.cache"
-PIDFILE="$FZF_CB_HISTORY_DIR/watch.pid"
+LOCKFILE="$FZF_CB_HISTORY_DIR/watch.lock"
 FZF_CB_HISTORY_LIMIT=${FZF_CB_HISTORY_LIMIT:-100}
 FZF_CB_DAEMON_POLL_INTERVAL=${FZF_CB_DAEMON_POLL_INTERVAL:-1}
 
 mkdir -p "$FZF_CB_HISTORY_DIR"
-
 touch "$CACHE_FILE"
 
-if [[ -f "$PIDFILE" ]] && pgrep -F "$PIDFILE" > /dev/null; then
-  exit 0
+# Single instance. With flock (Linux), hold an exclusive lock for the lifetime of
+# the process; the kernel releases it when the process dies. Without it (macOS),
+# fall back to an atomic mkdir lock that records our pid and is reclaimed if stale.
+if command -v flock >/dev/null; then
+  exec 9>"$LOCKFILE"
+  flock -n 9 || exit 0
+else
+  LOCKDIR="$LOCKFILE.d"
+  if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    other=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
+    if [[ -n "$other" ]] && kill -0 "$other" 2>/dev/null; then
+      exit 0
+    fi
+    rm -rf "$LOCKDIR"
+    mkdir "$LOCKDIR" 2>/dev/null || exit 0
+  fi
+  echo $$ > "$LOCKDIR/pid"
+  trap 'rm -rf "$LOCKDIR"' EXIT
+  trap 'exit 0' INT TERM HUP
 fi
 
-echo $$ > "$PIDFILE"
-trap 'rm -f "$PIDFILE"' EXIT INT TERM
+# Prefer xclip (via XWayland on Wayland sessions): wl-paste on compositors without
+# the data-control protocol (e.g. GNOME) briefly grabs focus with a hidden window,
+# which polling every second turns into constant focus stealing.
+clip_read() {
+  if [[ "$OSTYPE" == darwin* ]]; then
+    pbpaste 2>/dev/null
+  elif [[ -n "${DISPLAY:-}" ]] && command -v xclip >/dev/null; then
+    xclip -selection clipboard -o 2>/dev/null
+  elif [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wl-paste >/dev/null; then
+    wl-paste --no-newline 2>/dev/null
+  fi
+}
 
+hash_of() {
+  if command -v md5sum >/dev/null; then
+    md5sum | cut -d' ' -f1
+  else
+    md5 -q
+  fi
+}
+
+# Seed with the newest cached entry so restarting the watcher doesn't re-add it.
 last_hash=""
+if [[ -s "$CACHE_FILE" ]]; then
+  last_hash=$(head -n1 "$CACHE_FILE" | cut -d: -f2- | base64 --decode 2>/dev/null | hash_of || true)
+fi
 
 while true; do
-  content=$(pbpaste 2>/dev/null || true)
+  # 9>&- : helpers must not inherit the lock, or a hung one would block restarts.
+  content=$(clip_read </dev/null 9>&- || true)
 
   if [[ -n "$content" ]]; then
-    current_hash=$(echo -n "$content" | md5 -q)
+    current_hash=$(printf '%s' "$content" | hash_of)
 
     if [[ "$current_hash" != "$last_hash" ]]; then
-      encoded=$(echo -n "$content" | base64)
+      encoded=$(printf '%s' "$content" | base64 | tr -d '\n')
       {
         echo "$(date -u +%s):$encoded"
         head -n $((FZF_CB_HISTORY_LIMIT - 1)) "$CACHE_FILE"
@@ -41,5 +78,7 @@ while true; do
     fi
   fi
 
-  sleep "$FZF_CB_DAEMON_POLL_INTERVAL"
+  # Sleep in the background and wait, so a stop signal is handled immediately.
+  sleep "$FZF_CB_DAEMON_POLL_INTERVAL" 9>&- &
+  wait $! || true
 done
